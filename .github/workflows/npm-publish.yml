@@ -41,6 +41,6 @@ jobs:
         with:
           version: 10
       - run: npm run deps
-      - run: npm publish --access=public --tag=latest
+      - run: npm stage publish
         env:
           NODE_AUTH_TOKEN: ${{secrets.npm_token}}
