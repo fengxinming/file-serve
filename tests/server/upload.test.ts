@@ -178,6 +178,42 @@ describe('上传 API', () => {
     const res = await fetch(`${baseUrl}/api/upload/${id}`, { method: 'DELETE' });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
+    // 上传完成后数据文件已移入 root,临时目录只剩元数据,删除后元数据应一并清掉
+    expect(existsSync(join(uploadDir, `${id}.json`))).toBe(false);
+  });
+
+  it('DELETE 未完成的上传同时清理临时数据文件与元数据', async () => {
+    // 仅创建任务并写入一部分分片,模拟上传中途取消(abort(true) 会发 DELETE)
+    const meta = Buffer.from('abort-me.bin').toString('base64');
+    const create = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': '10',
+        'Upload-Metadata': `filename ${meta}`,
+      },
+    });
+    expect(create.status).toBe(201);
+    const id = create.headers.get('location')!.split('/').pop()!;
+    const patch = await fetch(`${baseUrl}/api/upload/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Offset': '0',
+        'Content-Type': 'application/offset+octet-stream',
+      },
+      body: 'half',
+    });
+    expect(patch.status).toBe(204);
+    expect(existsSync(join(uploadDir, id))).toBe(true);
+    expect(existsSync(join(uploadDir, `${id}.json`))).toBe(true);
+
+    const res = await fetch(`${baseUrl}/api/upload/${id}`, { method: 'DELETE' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true });
+    // 数据文件与元数据都必须被清理,不能留下孤儿数据文件
+    expect(existsSync(join(uploadDir, id))).toBe(false);
+    expect(existsSync(join(uploadDir, `${id}.json`))).toBe(false);
   });
 });
 

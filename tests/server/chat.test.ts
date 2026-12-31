@@ -1,27 +1,34 @@
 import { afterEach, expect, test } from 'vitest';
-import { createServer } from '../../src/server/index.ts';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import Fastify from 'fastify';
+import { fastifyCompress } from '@fastify/compress';
+import { setupChatRoutes } from '../../src/server/routes/chat.ts';
 import http from 'node:http';
 import type { FastifyInstance } from 'fastify';
 
-const roots: string[] = [];
 const apps: FastifyInstance[] = [];
 
+/**
+ * 构建只挂群聊路由的精简应用。
+ * 不经过 createServer:群聊本身不落盘,不必连带注册文件/上传路由
+ * (避免构造 FileStore 及其构造函数里 fire-and-forget 的异步 mkdir)。
+ * @param compress 是否启用与 createServer --compress 相同的全局压缩配置
+ */
 async function buildApp(compress = false): Promise<FastifyInstance> {
-  const root = mkdtempSync(join(tmpdir(), 'fs-chat-'));
-  roots.push(root);
-  const app = await createServer({ root, compress });
+  const app = Fastify();
+  if (compress) {
+    await app.register(fastifyCompress, {
+      global: true,
+      threshold: 1024,
+      zlibOptions: { level: 6 },
+    });
+  }
+  await setupChatRoutes(app);
   apps.push(app);
   return app;
 }
 
 afterEach(async () => {
   await Promise.all(apps.splice(0).map((app) => app.close()));
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
 });
 
 test('发送消息时服务端从连接读取 IP,客户端无法伪造', async () => {

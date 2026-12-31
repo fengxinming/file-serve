@@ -34,6 +34,7 @@
 | 重试创建新会话 | `new tus.Upload` 再 `start()` 会重新 POST 创建新上传会话，从头上传且旧分片残留在 `.uploads`。已改为复用已有实例（保留 `url`，tus 自己 HEAD 续传）；只有从未创建过实例的任务才新建。 |
 | `abort()` 回调语义 | 无参 `abort()` 不会触发 `onError`，暂停/取消不会双扣 `activeCount`；带参 `abort(true)` 会异步发 DELETE 请求，在返回前任务仍可点按钮，极端快速连点可能多扣一次（用户明确不做防连点保护）。 |
 | 模块级 tus 单例被覆盖 | `let tusServer` 在模块顶层时，同进程创建多个 Fastify 实例会互相覆盖（A 实例上传被 B 的 tus 处理、写进别人的 root）。已下沉为 `setupUploadRoutes` 闭包内的实例常量；单实例部署下行为无变化。 |
+| FileStore 构造函数的异步 mkdir 抛未捕获异常 | `@tus/file-store` 的 `FileStore` 构造时 fire-and-forget 调 `checkOrCreateDirectory()`，回调里对非 EEXIST 错误直接 `throw`（库源码自己的 TODO，最新 2.1.4 仍未修复）。测试里若每个用例 `createServer`（含上传路由）后立刻 `rmSync(root)`，线程池繁忙时该回调在删目录后才执行，抛 `ENOENT: mkdir .../.uploads`，Vitest 报 Unhandled Errors（断言全过但退出非 0）。属上游库缺陷，不改产品代码：`chat.test.ts` 改为直接用 `Fastify()` + `setupChatRoutes`（群聊不落盘，不构造 FileStore），从源头避开该竞态。 |
 
 ## 4. 批量下载（两阶段临时 zip）
 

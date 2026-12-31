@@ -1,7 +1,7 @@
 /**
  * 上传路由:基于 tus 协议的分片上传。
  * - PATCH /api/upload*:分片数据(原始流,不经 Fastify body 解析);
- * - DELETE /api/upload/:fileId:删除上传任务(移除临时目录中的元数据);
+ * - DELETE /api/upload/:fileId:删除上传任务(同时清理临时目录中的数据文件与元数据);
  * - GET /api/upload/:fileId:查询上传任务信息。
  *
  * 上传完成后文件从临时目录(.uploads)移动到服务根目录,供文件列表浏览。
@@ -64,12 +64,18 @@ export async function setupUploadRoutes(fastify: FastifyInstance, options: Uploa
     return tusServer.handle(req.raw, reply.raw);
   });
 
-  // 删除上传任务:上传完成后数据文件已移入 root,临时目录只剩元数据,删除元数据即为删除任务
+  // 删除上传任务:参数路由优先于上面的通配路由,会截走 tus 协议自身的 termination(DELETE),
+  // 因此这里必须自己调用 FileStore.remove 同时清理数据文件与元数据,只删元数据会留下孤儿数据文件。
+  // 上传完成后数据文件已移入 root、临时目录只剩元数据,此时 remove 会因找不到数据文件抛错,退化为只删元数据。
   fastify.delete<{ Params: UploadFileParams }>('/api/upload/:fileId', async (req, reply) => {
     const { fileId } = req.params;
     try {
       const store = tusServer.datastore as FileStore;
-      await store.configstore.delete(fileId);
+      try {
+        await store.remove(fileId);
+      } catch {
+        await store.configstore.delete(fileId);
+      }
       reply.send({ success: true });
     } catch (err: any) {
       reply.status(500).send({ code: 'internalError', detail: err.message });
