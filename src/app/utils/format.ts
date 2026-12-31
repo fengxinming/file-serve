@@ -8,8 +8,12 @@
  * @returns 格式化后的大小文本
  */
 export function formatSize(bytes: number): string {
-  if (!bytes || bytes < 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
+  if (!bytes || bytes < 0) {
+    return '0 B';
+  }
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
   const units = ['KB', 'MB', 'GB', 'TB', 'PB'];
   let v = bytes;
   let i = -1;

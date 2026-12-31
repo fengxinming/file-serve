@@ -24,11 +24,11 @@ export default defineConfig(({ mode }) => {
       view({
         engine: 'pug',
         entry: 'index.pug',
-        engineOptions: { lang: devLang },
+        engineOptions: { lang: devLang, clientIp: 'unknown' },
         logLevel: 'TRACE',
         strategy: {
-          build: 'template'
-        }
+          build: 'template',
+        },
       }),
       vue(),
       AutoImport({

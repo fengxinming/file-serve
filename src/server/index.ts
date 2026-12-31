@@ -14,7 +14,7 @@ import fastify from 'fastify';
 import fastifyCors from '@fastify/cors';
 import fastifyStatic from '@fastify/static';
 import fastifyView from '@fastify/view';
-import {fastifyCompress} from '@fastify/compress';
+import { fastifyCompress } from '@fastify/compress';
 import pug from 'pug';
 import { resolve } from 'node:path';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -24,9 +24,9 @@ import { resolveLang, setLang, t } from './utils/lang.ts';
 import { resolveEntryAssets } from './utils/page.ts';
 import { setupFileRoutes } from './routes/files.ts';
 import { setupUploadRoutes } from './routes/upload.ts';
+import { setupChatRoutes, clientIp } from './routes/chat.ts';
 import type { FastifyInstance } from 'fastify';
-import type { CreateServerOptions, ServerOptions } from './types.d.ts';
-
+import type { CreateServerOptions, ServerOptions } from './types.ts';
 
 /**
  * 创建 Fastify 应用实例。
@@ -34,7 +34,10 @@ import type { CreateServerOptions, ServerOptions } from './types.d.ts';
  * @param staticDir 前端静态资源目录;提供时才注册首页渲染与静态资源服务
  * @returns 已组装完成的 Fastify 实例
  */
-export async function createServer(options: CreateServerOptions = {}, staticDir?: string): Promise<FastifyInstance> {
+export async function createServer(
+  options: CreateServerOptions = {},
+  staticDir?: string,
+): Promise<FastifyInstance> {
   const {
     root = process.cwd(),
     debug = false,
@@ -50,7 +53,10 @@ export async function createServer(options: CreateServerOptions = {}, staticDir?
   const uploadDir = resolve(root, '.uploads');
   if (!existsSync(uploadDir)) {
     mkdirSync(uploadDir, { recursive: true });
-  } 
+  }
+
+  // 批量下载临时 zip 目录:由 setupFileRoutes 注册时清空并重建,这里只负责确定路径
+  const zipDir = resolve(root, '.zips');
 
   const server = fastify({ logger: debug, routerOptions: { ignoreTrailingSlash: true } });
 
@@ -72,7 +78,7 @@ export async function createServer(options: CreateServerOptions = {}, staticDir?
     await server.register(fastifyCompress, {
       global: true,
       threshold: 1024,
-      zlibOptions: { level: 6 }
+      zlibOptions: { level: 6 },
     });
   }
 
@@ -96,16 +102,18 @@ export async function createServer(options: CreateServerOptions = {}, staticDir?
     //    production 默认会缓存编译后的 pug 模板函数
     await server.register(fastifyView, {
       engine: { pug },
-      root: staticDir
+      root: staticDir,
     });
 
     // 3) / 路由:用 reply.view 渲染同一份 index.pug,
     //    lang / entryJs / entryCss 作为 pug 模板变量传入(与 index.pug 中变量名严格对齐)
-    server.get('/', (_req, reply) => {
+    server.get('/', (req, reply) => {
       return reply.view('index.pug', {
         lang,
         entryJs,
         entryCss,
+        // 当前访问者 IP 由服务端从连接读取,注入页面供标题后展示
+        clientIp: clientIp(req),
       });
     });
 
@@ -121,9 +129,10 @@ export async function createServer(options: CreateServerOptions = {}, staticDir?
     });
   }
 
-  // 文件路由与上传路由
-  await setupFileRoutes(server, { root });
+  // 文件路由、上传路由与群聊路由
+  await setupFileRoutes(server, { root, zipDir });
   await setupUploadRoutes(server, { uploadDir, root });
+  await setupChatRoutes(server);
 
   return server;
 }
@@ -134,7 +143,10 @@ export async function createServer(options: CreateServerOptions = {}, staticDir?
  * @param staticDir 前端静态资源目录
  * @returns 已监听的 Fastify 实例
  */
-export async function startServer(options: ServerOptions, staticDir?: string): Promise<FastifyInstance> {
+export async function startServer(
+  options: ServerOptions,
+  staticDir?: string,
+): Promise<FastifyInstance> {
   const { port = 3000, listen = '0.0.0.0', open: shouldOpen = false } = options;
 
   // 语言在 createServer 内部已按 --lang 同步,日志文案直接 t() 即可
@@ -158,7 +170,9 @@ export async function startServer(options: ServerOptions, staticDir?: string): P
   }
 
   // 自动打开默认浏览器
-  if (shouldOpen) {await open(localUrl);}
+  if (shouldOpen) {
+    await open(localUrl);
+  }
 
   return server;
 }
