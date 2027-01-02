@@ -148,10 +148,143 @@ describe('上传 API', () => {
     expect(await res.json()).toEqual({ code: 'upload.notFound' });
   });
 
+  it('HEAD 续传查询走 tus 而非 GET 查询路由（返回 Upload-Offset）', async () => {
+    // 仅创建任务、不写入分片，模拟上传中「暂停」后 tus-js-client 发 HEAD 查偏移
+    const meta = Buffer.from('pause.txt').toString('base64');
+    const create = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': '5',
+        'Upload-Metadata': `filename ${meta}`,
+      },
+    });
+    expect(create.status).toBe(201);
+    const id = create.headers.get('location')!.split('/').pop()!;
+
+    const res = await fetch(`${baseUrl}/api/upload/${id}`, {
+      method: 'HEAD',
+      headers: { 'Tus-Resumable': TUS_VERSION },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('upload-offset')).toBe('0');
+    expect(res.headers.get('upload-length')).toBe('5');
+    // 不应被 GET 查询路由拦截返回 JSON
+    expect(res.headers.get('content-type') ?? '').not.toContain('application/json');
+  });
+
   it('DELETE 删除上传任务', async () => {
     const { id } = await upload('delete-me.txt', 'bye');
     const res = await fetch(`${baseUrl}/api/upload/${id}`, { method: 'DELETE' });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ success: true });
+    // 上传完成后数据文件已移入 root,临时目录只剩元数据,删除后元数据应一并清掉
+    expect(existsSync(join(uploadDir, `${id}.json`))).toBe(false);
+  });
+
+  it('DELETE 未完成的上传同时清理临时数据文件与元数据', async () => {
+    // 仅创建任务并写入一部分分片,模拟上传中途取消(abort(true) 会发 DELETE)
+    const meta = Buffer.from('abort-me.bin').toString('base64');
+    const create = await fetch(`${baseUrl}/api/upload`, {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': '10',
+        'Upload-Metadata': `filename ${meta}`,
+      },
+    });
+    expect(create.status).toBe(201);
+    const id = create.headers.get('location')!.split('/').pop()!;
+    const patch = await fetch(`${baseUrl}/api/upload/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Offset': '0',
+        'Content-Type': 'application/offset+octet-stream',
+      },
+      body: 'half',
+    });
+    expect(patch.status).toBe(204);
+    expect(existsSync(join(uploadDir, id))).toBe(true);
+    expect(existsSync(join(uploadDir, `${id}.json`))).toBe(true);
+
+    const res = await fetch(`${baseUrl}/api/upload/${id}`, { method: 'DELETE' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true });
+    // 数据文件与元数据都必须被清理,不能留下孤儿数据文件
+    expect(existsSync(join(uploadDir, id))).toBe(false);
+    expect(existsSync(join(uploadDir, `${id}.json`))).toBe(false);
+  });
+});
+
+describe('多实例隔离', () => {
+  let rootA: string;
+  let rootB: string;
+  let appA: ReturnType<typeof Fastify>;
+  let appB: ReturnType<typeof Fastify>;
+  let urlA: string;
+  let urlB: string;
+
+  /**
+   * 向指定实例发起一次完整 tus 上传。
+   * @param base 实例基地址
+   * @param name 上传文件名
+   * @param content 上传内容
+   */
+  async function uploadTo(base: string, name: string, content: string) {
+    const meta = Buffer.from(name).toString('base64');
+    const create = await fetch(`${base}/api/upload`, {
+      method: 'POST',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Length': String(Buffer.byteLength(content)),
+        'Upload-Metadata': `filename ${meta}`,
+        'Content-Type': 'application/offset+octet-stream',
+      },
+    });
+    expect(create.status).toBe(201);
+    const id = create.headers.get('location')!.split('/').pop()!;
+    const patch = await fetch(`${base}/api/upload/${id}`, {
+      method: 'PATCH',
+      headers: {
+        'Tus-Resumable': TUS_VERSION,
+        'Upload-Offset': '0',
+        'Content-Type': 'application/offset+octet-stream',
+      },
+      body: content,
+    });
+    expect(patch.status).toBe(204);
+  }
+
+  beforeAll(async () => {
+    rootA = mkdtempSync(join(tmpdir(), 'fs-multi-a-'));
+    rootB = mkdtempSync(join(tmpdir(), 'fs-multi-b-'));
+    appA = Fastify();
+    appB = Fastify();
+    await setupUploadRoutes(appA, { uploadDir: join(rootA, '.uploads'), root: rootA });
+    await setupUploadRoutes(appB, { uploadDir: join(rootB, '.uploads'), root: rootB });
+    await appA.listen({ port: 0, host: '127.0.0.1' });
+    await appB.listen({ port: 0, host: '127.0.0.1' });
+    urlA = `http://127.0.0.1:${(appA.server.address() as { port: number }).port}`;
+    urlB = `http://127.0.0.1:${(appB.server.address() as { port: number }).port}`;
+  });
+
+  afterAll(async () => {
+    await appA.close();
+    await appB.close();
+    rmSync(rootA, { recursive: true, force: true });
+    rmSync(rootB, { recursive: true, force: true });
+  });
+
+  it('先注册的实例不会被后注册的实例接管（文件不落到别人的 root）', async () => {
+    await uploadTo(urlA, 'multi.txt', 'from A');
+    expect(existsSync(join(rootA, 'multi.txt'))).toBe(true);
+    expect(existsSync(join(rootB, 'multi.txt'))).toBe(false);
+  });
+
+  it('后注册的实例同样只写自己的 root', async () => {
+    await uploadTo(urlB, 'multi.txt', 'from B');
+    expect(existsSync(join(rootB, 'multi.txt'))).toBe(true);
+    expect(readFileSync(join(rootB, 'multi.txt'), 'utf-8')).toBe('from B');
   });
 });

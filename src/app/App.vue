@@ -3,13 +3,15 @@
  * 文件浏览器主页面。
  * - 通过 /api/files 加载当前目录列表(文件夹在前、文件在后,均按名称排序);
  * - 支持进入目录、返回上级、多选与批量下载;
- * - 底部固定操作栏:批量下载 + 上传入口(右侧上传面板)。
+ * - 底部固定操作栏:批量下载 + 上传入口(右侧上传面板) + 群聊入口(右侧群聊面板)。
  */
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import UploadPanel from './components/UploadPanel.vue';
+import ChatPanel from './components/ChatPanel.vue';
 import { formatSize, formatTime } from './utils/format';
 import { t } from './i18n';
-import type { FileItem, FileListResponse } from './types';
+import type { FileItem, FileListResponse } from '../shared/types.ts';
+import type { DownloadBatchResponse } from './types';
 
 // Vant ConfigProvider 深浅色主题:跟随系统偏好
 const themeMedia = window.matchMedia('(prefers-color-scheme: dark)');
@@ -33,6 +35,11 @@ const items = ref<FileItem[]>([]);
 const selected = ref<Set<string>>(new Set());
 const loading = ref(false);
 const showUpload = ref(false);
+const showChat = ref(false);
+// 批量下载正在服务端打包中:期间禁用按钮,避免重复生成多份 zip
+const packing = ref(false);
+// 当前访问者 IP,由服务端渲染页面时注入(见 index.pug 的 __FS_IP__)
+const clientIp = window.__FS_IP__ || '';
 const error = ref('');
 
 // 已选中条目数;存在选中项时才允许批量下载
@@ -52,7 +59,9 @@ async function loadFiles(dir: string) {
     const resp = await fetch(`/api/files?dir=${encodeURIComponent(dir)}`);
     if (!resp.ok) {
       const data = await resp.json().catch(() => ({}));
-      if (data.code) throw new Error(t(data.code));
+      if (data.code) {
+        throw new Error(t(data.code));
+      }
       throw new Error(data.error || t('load.failed', { code: resp.status }));
     }
     const data = (await resp.json()) as FileListResponse;
@@ -69,7 +78,7 @@ async function loadFiles(dir: string) {
 
 /** 返回上级目录(存在上级时重新加载列表) */
 function goParent() {
-  if (parentPath.value) loadFiles(parentPath.value);
+  if (parentPath.value) { loadFiles(parentPath.value); }
 }
 
 /**
@@ -96,15 +105,17 @@ function openItem(item: FileItem) {
 function toggleSelect(item: FileItem) {
   // 以新 Set 替换旧值,触发响应式更新
   const s = new Set(selected.value);
-  if (s.has(item.path)) s.delete(item.path);
-  else s.add(item.path);
+  if (s.has(item.path)) { s.delete(item.path); }
+  else { s.add(item.path); }
   selected.value = s;
 }
 
-/** 批量下载选中的文件/目录(服务端打包为 zip 后触发浏览器下载) */
+/** 批量下载选中的文件/目录:先由服务端打包为临时 zip,再用新标签打开一次性下载地址 */
 async function downloadBatch() {
-  if (selectedCount.value === 0) return;
+  if (selectedCount.value === 0 || packing.value) { return; }
   const paths = Array.from(selected.value);
+  packing.value = true;
+  error.value = '';
   try {
     const resp = await fetch('/api/download-batch', {
       method: 'POST',
@@ -113,19 +124,23 @@ async function downloadBatch() {
     });
     if (!resp.ok) {
       const data = await resp.json().catch(() => ({}));
-      if (data.code) throw new Error(t(data.code));
+      if (data.code) { throw new Error(t(data.code)); }
       throw new Error(data.error || t('download.failed', { code: resp.status }));
     }
-    // 以 blob 对象 URL 触发 zip 下载,用后立即释放
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
+    const data = (await resp.json()) as DownloadBatchResponse;
+    // 新标签打开下载地址:服务端以 attachment 返回 zip,浏览器下载后自动关闭该标签;
+    // 链接失效等非 200 错误只落在新标签,不影响当前页面
     const a = document.createElement('a');
-    a.href = url;
-    a.download = 'files.zip';
+    a.href = data.url;
+    a.target = '_blank';
+    a.rel = 'noopener';
+    document.body.appendChild(a);
     a.click();
-    URL.revokeObjectURL(url);
+    a.remove();
   } catch (err: any) {
     error.value = err.message;
+  } finally {
+    packing.value = false;
   }
 }
 
@@ -142,6 +157,7 @@ onMounted(() => loadFiles('.'));
     <div class="browser">
       <header class="browser__header">
         <h1 class="browser__title">lansrv</h1>
+        <span v-if="clientIp" class="browser__ip">{{ clientIp }}</span>
         <div class="browser__path" :title="currentPath">{{ currentPath }}</div>
       </header>
 
@@ -178,7 +194,11 @@ onMounted(() => loadFiles('.'));
       <footer class="browser__footer">
         <span class="browser__selected">{{ t('selected.count', { n: selectedCount }) }}</span>
         <div class="browser__actions">
-          <van-button size="small" type="primary" plain :disabled="!canDownload" @click="downloadBatch">
+          <van-button size="small" type="primary" plain @click="showChat = true">
+            {{ t('action.chat') }}
+          </van-button>
+          <van-button size="small" type="primary" plain :disabled="!canDownload || packing" :loading="packing"
+            @click="downloadBatch">
             {{ t('action.download') }}
           </van-button>
           <van-button size="small" type="primary" @click="showUpload = true">
@@ -188,6 +208,7 @@ onMounted(() => loadFiles('.'));
       </footer>
 
       <UploadPanel v-model="showUpload" @uploaded="onUploaded" />
+      <ChatPanel v-model="showChat" />
     </div>
   </van-config-provider>
 </template>
@@ -221,6 +242,12 @@ onMounted(() => loadFiles('.'));
   color: var(--fs-primary);
 }
 
+.browser__ip {
+  font-size: 12px;
+  color: var(--fs-text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 .browser__path {
   flex: 1;
   overflow: hidden;
@@ -240,8 +267,8 @@ onMounted(() => loadFiles('.'));
   padding: 12px;
   margin-bottom: 12px;
   border-radius: 6px;
-  background: rgba(250, 44, 25, 0.08);
-  color: var(--fs-primary);
+  background: var(--fs-danger-light);
+  color: var(--fs-danger);
   font-size: 13px;
 }
 

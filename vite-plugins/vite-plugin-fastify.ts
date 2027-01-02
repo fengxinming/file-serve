@@ -9,10 +9,7 @@
  */
 import type { Plugin } from 'vite';
 import type { FastifyInstance } from 'fastify';
-
-export interface Options {
-  createServer: () => FastifyInstance | Promise<FastifyInstance>  
-}
+import type { Options } from './types.ts';
 
 /**
  * 创建 vite-plugin-fastify 插件。
@@ -33,7 +30,9 @@ export default function vitePluginFastify({ createServer }: Options): Plugin {
 
       // /api 请求透传给 fastify:直接转发原生 req/res,支持大文件流式上传/下载
       server.middlewares.use((req, res, next) => {
-        if (!req.url || !req.url.startsWith('/api')) return next();
+        if (!req.url || !req.url.startsWith('/api')) {
+          return next();
+        }
         fastify!.server.emit('request', req, res);
       });
 

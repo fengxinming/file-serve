@@ -8,7 +8,7 @@
  * 根据 --lang 参数同步,此后 t() 无需再显式传语言。
  */
 import { createI18n, isLang, LANGS, resolveLang } from '../../shared/i18n.ts';
-import type { Lang } from '../../shared/i18n.ts';
+import type { Lang } from '../../shared/types.ts';
 import zhCN from '../i18n/zh-CN.ts';
 import en from '../i18n/en.ts';
 
@@ -41,4 +41,3 @@ export function getLang(): Lang {
 export const t = i18n.t;
 
 export { isLang, LANGS, resolveLang };
-export type { Lang };

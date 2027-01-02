@@ -7,18 +7,10 @@
  *
  * 本模块为纯逻辑实现,不依赖 DOM / Node 环境,两端均可直接引用。
  */
+import type { I18n, Lang, MessageSet } from './types.ts';
 
 /** 支持的语言列表:新增语言只需在此追加一项,并在各端 locales/ 下补充对应文案 */
 export const LANGS = ['en', 'zh-CN'];
-
-/** 界面语言,由 LANGS 派生,保证单一数据源 */
-export type Lang = (typeof LANGS)[number];
-
-/** 文案表:语言 → 文案 key → 文案文本 */
-export type Messages = Record<string, string>;
-
-/** 文案集合:按语言分组,需覆盖 LANGS 中的每种语言 */
-export type MessageSet = Record<Lang, Messages>;
 
 /**
  * 校验值是否为受支持的语言。
@@ -37,24 +29,6 @@ export function isLang(value: unknown): value is Lang {
  */
 export function resolveLang(value: unknown, fallback: Lang = 'zh-CN'): Lang {
   return isLang(value) ? value : fallback;
-}
-
-/** i18n 实例接口 */
-export interface I18n {
-  /** 当前语言(只读) */
-  readonly lang: Lang;
-
-  /** 切换当前语言 */
-  setLang(lang: Lang): void;
-
-  /**
-   * 按 key 取文案。
-   * 查找顺序:当前语言 → 默认语言(zh-CN) → 原样返回 key。
-   * @param key 文案 key,如 'log.title'
-   * @param params 可选插值参数,文案中的 {name} 会被替换为对应值
-   * @returns 文案文本
-   */
-  t(key: string, params?: Record<string, string | number>): string;
 }
 
 /**

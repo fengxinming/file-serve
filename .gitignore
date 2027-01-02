@@ -149,3 +149,5 @@ vite.config.ts.timestamp-*
 app/components.d.ts
 
 .workbuddy/
+.zips
+.DS_Store

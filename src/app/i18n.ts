@@ -11,12 +11,6 @@ import { createI18n, isLang } from '../shared/i18n.ts';
 import zhCN from './locales/zh-CN.ts';
 import en from './locales/en.ts';
 
-declare global {
-  interface Window {
-    __FS_LANG__?: string;
-  }
-}
-
 /** 前端界面文案表,按语言分文件维护在 app/locales/ 下 */
 const messages = { 'zh-CN': zhCN, en };
 

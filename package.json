@@ -1,11 +1,12 @@
 {
   "name": "lansrv",
-  "version": "1.0.3",
-  "description": "A local network file upload and download service. Run `lansrv` in any directory to serve that directory as the root for file browsing, downloading, and uploading. Supports resumable uploads (tus protocol).",
+  "version": "1.1.0",
+  "description": "A local network file upload and download service. Run `lansrv` in any directory to serve that directory as the root for file browsing, downloading, and uploading. Supports resumable uploads (tus protocol) and includes a built-in text chat for exchanging messages between devices on the same network.",
   "keywords": [
     "tus",
     "share",
-    "file-serve"
+    "file-serve",
+    "chat"
   ],
   "homepage": "https://github.com/fengxinming/file-serve#readme",
   "bugs": {
@@ -31,7 +32,7 @@
   ],
   "scripts": {
     "deps": "rm -rf node_modules && pnpm install",
-    "dev": "vite dev",
+    "dev": "vite dev --host",
     "build": "npm run build:server && npm run build:web",
     "lint": "oxlint",
     "format": "oxfmt",

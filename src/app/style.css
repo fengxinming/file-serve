@@ -1,6 +1,10 @@
 :root {
-  --fs-primary: #fa2c19;
-  --fs-primary-light: rgba(250, 44, 25, 0.1);
+  /* 主色直接取 Vant 默认主色变量,组件库与自定义样式统一 */
+  --fs-primary: var(--van-primary-color);
+  --fs-primary-light: color-mix(in srgb, var(--van-primary-color) 10%, transparent);
+  /* 错误/危险语义色:独立于主色,取 Vant 默认 danger(红) */
+  --fs-danger: var(--van-danger-color);
+  --fs-danger-light: color-mix(in srgb, var(--van-danger-color) 10%, transparent);
   --fs-text: #1f2329;
   --fs-text-secondary: #8a919f;
   --fs-bg: #f7f8fa;
@@ -8,10 +12,6 @@
   --fs-border: #e5e6eb;
   --fs-hover: #f2f3f5;
   --fs-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
-
-  /* Vant 主题变量:主色与页面统一,组件库样式走 Vant 规范 */
-  --van-primary-color: var(--fs-primary);
-  --van-danger-color: #fa2c19;
 }
 
 @media (prefers-color-scheme: dark) {

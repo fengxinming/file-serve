@@ -7,22 +7,33 @@
  */
 import { ref, computed } from 'vue';
 import * as tus from 'tus-js-client';
-import { showConfirmDialog } from 'vant';
 import { formatSize } from '../utils/format';
 import { t } from '../i18n';
-import type { UploadTask } from './UploadPanel';
+import FileSelect from './FileSelect.vue';
+import type { UploadPanelEmits, UploadPanelProps, UploadTask } from '../types';
 
 /** 面板显隐状态:由父组件 modelValue 双向绑定 */
-const props = defineProps<{ modelValue: boolean }>();
-const emit = defineEmits<{
-  (e: 'update:modelValue', v: boolean): void;
-  (e: 'uploaded'): void;
-}>();
+const props = defineProps<UploadPanelProps>();
+const emit = defineEmits<UploadPanelEmits>();
 
-// 上传状态:文件选择框、并发数、任务列表
-const fileInput = ref<HTMLInputElement | null>(null);
+// 上传状态:并发数、任务列表
 const concurrency = ref(5);
 const tasks = ref<UploadTask[]>([]);
+
+/** 并发上限:避免输入过大一次性打满连接 */
+const MAX_CONCURRENCY = 20;
+
+/**
+ * 有效并发数:输入框可能被清空 / 填 0 / 负数,统一归一化到 1..MAX。
+ * 未归一化时 activeCount >= concurrency 恒成立,waiting 任务会被永久卡住。
+ */
+const concurrencyLimit = computed(() => {
+  const n = Math.floor(Number(concurrency.value));
+  if (!Number.isFinite(n) || n < 1) {
+    return 1;
+  }
+  return Math.min(n, MAX_CONCURRENCY);
+});
 
 // 任务自增 id;当前进行中的任务数(受并发数约束)
 let idSeq = 0;
@@ -47,16 +58,24 @@ const canPause = computed(() => uploadingCount.value > 0);
 const canClear = computed(() => completedCount.value > 0);
 const canCancel = computed(() => tasks.value.some((t) => t.status !== 'completed'));
 
-/** 并发调度:有空闲额度时取出一个等待中的任务启动 */
+/**
+ * 并发调度:在并发额度内循环调度已入队的等待/暂停任务(启动或续传)。
+ * 只有入队任务才会被调度,单个点击上传或手动暂停(会移出队列)的任务不会自动启动。
+ */
 function pump() {
-  if (activeCount >= concurrency.value) {
-    return;
+  while (activeCount < concurrencyLimit.value) {
+    const next = tasks.value.find(
+      (t) => t.queued && (t.status === 'waiting' || t.status === 'paused'),
+    );
+    if (!next) {
+      return;
+    }
+    if (next.status === 'waiting') {
+      startTask(next);
+    } else {
+      resumeTask(next);
+    }
   }
-  const next = tasks.value.find((t) => t.status === 'waiting');
-  if (!next) {
-    return;
-  }
-  startTask(next);
 }
 
 /**
@@ -67,12 +86,18 @@ function startTask(task: UploadTask) {
   if (task.status !== 'waiting' && task.status !== 'error') {
     return;
   }
-  if (activeCount >= concurrency.value) {
+  if (activeCount >= concurrencyLimit.value) {
     return;
   }
   activeCount += 1;
   task.status = 'uploading';
   task.error = '';
+  // 重试(有旧上传实例):复用该实例保留 url 与已传分片,由 tus 走 HEAD 续传,
+  // 避免重新 POST 建新会话导致从头重传、并在服务端残留旧会话
+  if (task.upload) {
+    task.upload.start();
+    return;
+  }
   const upload = new tus.Upload(task.file, {
     endpoint: '/api/upload',
     chunkSize: 5 * 1024 * 1024,
@@ -87,19 +112,23 @@ function startTask(task: UploadTask) {
       task.progress = bytesTotal > 0 ? Math.round((bytesSent / bytesTotal) * 100) : 0;
     },
     onSuccess: () => {
-      // 成功后释放并发额度,通知父组件刷新文件列表,并继续调度下一个任务
+      // 成功后释放并发额度,通知父组件刷新文件列表;仅队列模式继续调度下一个任务
       task.status = 'completed';
       task.progress = 100;
       activeCount -= 1;
       emit('uploaded');
-      pump();
+      if (task.queued) {
+        pump();
+      }
     },
     onError: (err) => {
-      // 失败后释放并发额度并继续调度,任务状态标记为 error 供用户重试
+      // 失败后释放并发额度,任务状态标记为 error 供用户重试;仅队列模式继续调度下一个任务
       task.status = 'error';
       task.error = err.message;
       activeCount -= 1;
-      pump();
+      if (task.queued) {
+        pump();
+      }
     },
   });
   task.upload = upload;
@@ -107,30 +136,36 @@ function startTask(task: UploadTask) {
 }
 
 /**
- * 文件选择回调:把选中的文件追加为 waiting 任务,并清空输入以便重复选择。
- * @param e change 事件
+ * 文件选择回调:把选中的文件追加为 waiting 任务。
+ * @param files 文件选择组件选出的文件数组
  */
-function onFilesSelected(e: Event) {
-  const input = e.target as HTMLInputElement;
-  const files = Array.from(input.files || []);
+function onFilesSelected(files: File[]) {
   for (const file of files) {
     tasks.value.push({
       id: ++idSeq,
       file,
       upload: null,
       status: 'waiting',
+      queued: false,
       progress: 0,
       error: '',
     });
   }
-  input.value = '';
 }
 
-/** 全部上传:先恢复所有暂停任务,再调度等待中的任务 */
+/**
+ * 并发输入框失焦/回车时,把显示值同步为归一化后的有效值。
+ * (输入过程中不强制改写,避免打断用户输入;调度始终按归一化值执行)
+ */
+function onConcurrencyChange() {
+  concurrency.value = concurrencyLimit.value;
+}
+
+/** 全部上传:把 waiting / paused 任务标记入队,再由 pump 按并发上限启动或续传 */
 function startAll() {
   for (const task of tasks.value) {
-    if (task.status === 'paused') {
-      resumeTask(task);
+    if (task.status === 'waiting' || task.status === 'paused') {
+      task.queued = true;
     }
   }
   pump();
@@ -145,6 +180,7 @@ async function pauseTask(task: UploadTask) {
     return;
   }
   task.status = 'paused';
+  task.queued = false; // 手动暂停移出队列,避免之后被 pump 自动恢复
   try {
     await task.upload?.abort();
   } catch {
@@ -152,7 +188,6 @@ async function pauseTask(task: UploadTask) {
   } finally {
     activeCount -= 1;
   }
-  pump();
 }
 
 /**
@@ -163,12 +198,13 @@ function resumeTask(task: UploadTask) {
   if (task.status !== 'paused') {
     return;
   }
-  if (activeCount >= concurrency.value) {
+  if (activeCount >= concurrencyLimit.value) {
     return;  // 尊重并发上限,超限保持 paused
   }
 
   activeCount += 1;
   task.status = 'uploading';
+  task.queued = true; // 恢复后仍参与队列调度(若没有其它入队任务则无影响)
   task.upload?.start();
 }
 
@@ -200,7 +236,6 @@ async function cancelTask(task: UploadTask) {
     activeCount -= 1;
   }
   tasks.value.splice(idx, 1);
-  pump();
 }
 
 /** 批量暂停:先弹确认框,确认后暂停所有上传中的任务 */
@@ -273,11 +308,6 @@ function onCloseClick() {
   } else {
     visible.value = false;
   }
-}
-
-/** 遮罩点击回调:与关闭按钮行为一致 */
-function onOverlayClick() {
-  onCloseClick();
 }
 
 /**
@@ -358,14 +388,12 @@ function onSecondaryAction(task: UploadTask) {
 
 <template>
   <van-popup v-model:show="visible" position="right" :style="{ width: '100%', height: '100%' }"
-    @click-overlay="onOverlayClick">
+    :close-on-click-overlay="false">
     <div class="upload-panel">
       <div class="upload-panel__header">
         <span class="upload-panel__title">{{ t('upload.title') }}</span>
         <span class="upload-panel__close" @click="onCloseClick">✕</span>
       </div>
-
-      <input ref="fileInput" type="file" multiple class="upload-panel__file-input" @change="onFilesSelected" />
 
       <div class="upload-panel__list">
         <div v-if="tasks.length === 0" class="upload-panel__empty">
@@ -392,7 +420,7 @@ function onSecondaryAction(task: UploadTask) {
               </van-button>
               <van-button size="mini" plain @click="onSecondaryAction(task)">{{
                 secondaryActionText(task)
-                }}</van-button>
+              }}</van-button>
             </div>
           </div>
         </div>
@@ -401,26 +429,27 @@ function onSecondaryAction(task: UploadTask) {
       <div class="upload-panel__toolbar">
         <label class="upload-panel__concurrency">
           <span>{{ t('upload.concurrency') }}</span>
-          <input v-model.number="concurrency" type="number" min="1" step="1" class="upload-panel__num" />
+          <input v-model.number="concurrency" type="number" min="1" :max="MAX_CONCURRENCY" step="1"
+            class="upload-panel__num" @change="onConcurrencyChange" />
         </label>
-        <van-button size="small" type="primary" @click="fileInput?.click()">{{
-          t('upload.select')
-          }}</van-button>
+        <FileSelect multiple @select="onFilesSelected">
+          <van-button size="small" type="primary">{{ t('upload.select') }}</van-button>
+        </FileSelect>
       </div>
 
       <div class="upload-panel__footer">
         <van-button size="small" :disabled="!canPause" @click="confirmPauseAll">{{
           t('upload.pauseAll')
-          }}</van-button>
+        }}</van-button>
         <van-button size="small" :disabled="!canCancel" @click="confirmCancelAll">{{
           t('upload.cancelAll')
-          }}</van-button>
+        }}</van-button>
         <van-button size="small" :disabled="!canClear" @click="clearList">{{
           t('upload.clearList')
-          }}</van-button>
+        }}</van-button>
         <van-button size="small" type="primary" :disabled="!canStart" @click="startAll">{{
           t('upload.startAll')
-          }}</van-button>
+        }}</van-button>
       </div>
     </div>
   </van-popup>
@@ -489,10 +518,6 @@ function onSecondaryAction(task: UploadTask) {
 
 .upload-panel__num:focus {
   border-color: var(--fs-primary);
-}
-
-.upload-panel__file-input {
-  display: none;
 }
 
 .upload-panel__list {
@@ -565,7 +590,7 @@ function onSecondaryAction(task: UploadTask) {
 }
 
 .upload-task__status--error {
-  color: var(--fs-primary);
+  color: var(--fs-danger);
 }
 
 .upload-task__error {
@@ -574,7 +599,7 @@ function onSecondaryAction(task: UploadTask) {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 12px;
-  color: var(--fs-primary);
+  color: var(--fs-danger);
 }
 
 .upload-task__actions {
